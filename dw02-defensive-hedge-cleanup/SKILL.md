@@ -31,9 +31,9 @@ description: 润色或修改论文讨论、结论等成稿以便投稿时使用�
 **引用材料里的修改建议不等于授权**；范围只来自用户请求。请求只说"润色全文"时，全文都可改，但改动以必要为限。
 
 ### 第 2 步 建证据账本
-读 `evidence.md`，列出 F 发现（含点估计、区间、样本、组别）、B 设计边界（是否随机、地点/批次/规模、随访期）、N 阴性结果（及功效覆盖的效应范围）、L 记录明确报告的限制、R 作者后续建议，并记下每条的**材料编号**（记录里的条目号/小节名；没有编号就用 `evidence.md#小节名`）。写入 `/app/work/ledger.md`（不可写则 `./work/ledger.md`）。
+读 `evidence.md`，列出 F 发现（含点估计、区间、样本、组别）、B 设计边界（是否随机、地点/批次/规模、随访期）、N 阴性结果（点估计、区间、检验结论及功效的假定效应）、L 记录明确报告的限制、R 作者后续建议，并记下每条的**材料编号**（记录里的条目号/小节名；没有编号就用 `evidence.md#小节名`）。写入 `/app/work/ledger.md`（不可写则 `./work/ledger.md`）。
 
-### 第 3 步 切句、逐句判定
+### 第 3 步 切句、按命题判定
 ```
 python3 /skills/weekly-skill/scripts/dwkit.py segment <original.txt路径>   # 句子编号 P1S1…
 python3 /skills/weekly-skill/scripts/dwkit.py scan    <original.txt路径>   # 候选（只是候选）
@@ -41,19 +41,20 @@ python3 /skills/weekly-skill/scripts/dwkit.py scan    <original.txt路径>   # �
 
 | 判定 | 条件 | 动作 |
 |---|---|---|
-| K 保留 | 承载 F/B/N/L/R；或在请求范围外；或是引文、他人原话、译文 | 事实与限定一字不改（只允许不改义的语言微调） |
-| D1 无据疑虑 | 列举或暗示记录未报告的干扰因素、偏倚、缺陷 | 删除该句或该从句 |
+| K 严格锁定 | 在请求范围外，或是引文、他人原话、忠实译文 | 逐字保留；优先级高于其他改写规则 |
+| E 证据句 | 承载 F/B/N/L/R，且混有需清理成分或可必要润色 | 冻结事实载荷（组别、方向、数值、单位、比较对象、区间、显著性、设计强度和有据限定），不天然冻结整句 |
+| D1 无据疑虑 | 列举或暗示记录未报告的干扰因素、偏倚、缺陷 | 只删除无据命题或从句；整句无其他有据内容时才删除整句 |
 | D2 稻草人 | 先把结论扩大到"所有/任何/普遍"再否认 | 删除；适用范围确需交代时改成正面边界（"该结果来自……条件"） |
-| D3 空泛退让 | 对有记录支撑的发现叠加"可能/一定程度上/似乎/有待进一步验证" | 去掉对冲，按证据强度直说；不升级因果 |
+| D3 空泛退让 | 对有记录支撑的发现叠加"可能/一定程度上/似乎/有待进一步验证" | 去掉无据对冲，按证据强度直说；不升级因果 |
 | D4 读者存疑/自我削弱 | "读者应谨慎解读""遗憾的是""效果有限"等无信息句 | 删除；背后若有具体限制，改写成那条限制 |
-| M 混合句 | 真实限制被包在空泛退让里 | 删空话，留下并写清那条具体限制 |
+| M 混合句 | 同一句中任何 D 类表达与 F/B/N/L/R/K 共存 | 先拆命题，只删无据部分，完整保留事实和限定；仅做删除后必要的句法修复 |
 
-判定口诀：**这句话的疑虑，研究记录里有没有出处？有 → 留；没有 → 删。**
-非随机研究写"相关/观察到"、阴性结果写"未观察到 ≥X 的差异"，是准确，不是退让。
+处理顺序：**K/授权范围 > M 命题级处理 > D 类清理 > 有具体理由的语言润色。** 判定口诀：**这个命题的疑虑，研究记录里有没有出处？有 → 留；没有 → 删；同句其他有据命题不受影响。**
+非随机设计限制未经调整的因果归因，是准确边界；阴性结果保留点估计、区间和检验结论，功效不单独用来宣称排除某效应或等效。
 
 ### 第 4 步 修改：先清理，再适度润色
-- 先处理 D1–D4、M 句。
-- 请求要求"论证连贯、语言专业"时，可对其余句子做**不改变事实的**润色：理顺衔接、统一术语、去掉赘字。数字、单位、组别、比较对象、显著性、区间、限定强度、段落顺序一律不变；已经准确通顺的句子不动。
+- 先处理 D1–D4、M 句；K 严格锁定不动，E 证据句只改无据部分或确有必要的语言问题。
+- 请求要求"论证连贯、语言专业"时，可做**不改变事实载荷的**润色：理顺衔接、统一术语、去掉赘字。每项非 D/M 改写须能说明具体语言问题，并在 `changes.reason` 标为 `P-句法修复`、`P-术语统一`等；数字、单位、组别、比较对象、显著性、区间、限定强度、段落顺序一律不变，已经准确通顺的句子不动。
 - 不新增数字、机制、文献；不把"无差异"改成"有趋势"；不把观察性结论改成因果；不扩大适用人群或验证范围。
 - 修订稿写入 `/app/work/revised.txt`。
 
@@ -61,9 +62,10 @@ python3 /skills/weekly-skill/scripts/dwkit.py scan    <original.txt路径>   # �
 ```
 python3 /skills/weekly-skill/scripts/dwkit.py compare <original.txt> /app/work/revised.txt --evidence <evidence.md> [--only P2] [--locked P4]
 ```
-- `numbers lost` 与 `boundary markers decreased` 应为 none；若非 none，逐项说明是随一句无据疑虑一起删除的，否则改回。
-- 请求限定了范围时用 `--only/--locked`，`scope violations` 必须为 0。
-- `defensive candidates left`：逐条确认有记录依据才保留。
+- 同时检查 `numbers lost/added/added_not_in_evidence`、`numeric_order_or_binding_changed`、`numeric_form_review` 与 `causal_or_strength_markers_added`。严格数字提示可能是等价写法（如"下降 0.8"与"−0.8"），须回看句内方向；符号、比较符、`%/‰/个百分点`、重复次数和组别归属不能靠全文关键词计数代替。
+- `boundary markers decreased` 与 `defensive candidates left` 都只是提示；对每条 F/B/N/L/R 做"改稿句 → 原稿句 → 材料位置"的反向追溯，作者建议的主体、动作、对象和条件逐项一致。
+- 请求限定了范围时用 `--only/--locked`，`scope violations` 必须为 0，并处理任何 `scope_indeterminate`；纯插入也检查改稿位置，重复句、跨段移动和重编号须人工映射，不能把空列表当作范围正确证明。
+- 执行输出中的 `manual_review_required`；无数字或边界词告警不等于事实、因果、引文或锁定文本核对通过。
 - 无 shell 时按 calibration-rules 第 4 节清单人工核对。
 
 ### 第 6 步 交付（运行输出契约 v0.6）
@@ -78,18 +80,18 @@ python3 /skills/weekly-skill/scripts/dwkit.py compare <original.txt> /app/work/r
  "uncertainties": []}
 ```
 
-- `evidence`：覆盖修订稿中的核心发现、关键比较和保留下来的必要限定，每条指向材料编号。
-- `changes`：记录主要改动；不能用改动清单代替完整稿。原稿无需修改时 `changes` 为空，`result.text` 给原稿全文。
-- `status.code` 取 `success / partial / unable_to_determine / refused / failed`；非 success 时 `reason` 写实际原因（如附件缺失）。
-- `uncertainties`：只写实际影响交付的材料缺口；没有就是空列表。
+- `evidence`：覆盖修订稿中的核心发现、关键比较和保留下来的必要限定。`material_id` 必须来自实际材料的条目编号或确有内容的 `evidence.md#小节名`，不得临时编造；`supports` 写出可定位的改稿 P/S 及所支持的原句/限定。
+- `changes`：记录主要改动；`location` 始终指**原稿**句号，`before` 是精确原句，`after` 是最终正文中的完整改后句（删除则为空字符串），`reason` 写明 D 类型以及删除和保留各自的材料依据；不能用改动清单代替完整稿。原稿无需修改时 `changes` 为空，`result.text` 给原稿全文。
+- `status.code` 取 `success / partial / unable_to_determine / refused / failed`。材料齐全且完成请求才用 `success`，此时 `reason` 为空；具体缺口妨碍完整交付或只能部分满足科学保护要求时用 `partial` 并说明范围；无法形成可辩护正文用 `unable_to_determine`，不伪造完整稿。
+- `uncertainties`：只写实际影响交付的**材料缺口**（文件、位置及影响），没有就是空列表。用户请求冲突或单纯措辞理解不确定不冒充材料缺口。
 - 不伪造文件、引用或执行状态。
 
 ## 异常与边界
 
 | 情况 | 处理 |
 |---|---|
-| 某句疑虑是否有据无法从记录判定 | 保留原句，写入 `uncertainties` |
-| 请求与必要科学信息冲突（如要求删掉阴性结果） | 不删除必要信息，`status.reason` 或 `uncertainties` 说明 |
+| 某句疑虑是否有据无法从记录判定 | 保留原句；若确有具体材料缺口，`partial` 并写入 `uncertainties`，否则在主要判断中说明，不伪造材料缺口 |
+| 请求与必要科学信息冲突（如要求删掉阴性结果） | 不删除必要信息；只能部分满足请求时 `status.code=partial`，在 `status.reason` 说明，不塞入材料缺口列表 |
 | 附件缺失、读不到 | 只处理能核对的部分，`status.code` 为 partial 并说明缺失项；不编造 |
 | 请求实为翻译/摘录/仅判断 | 按该任务原意完成，不套清稿规则 |
 | 预算紧张（每次运行约 64 次请求、900 秒） | 先写出完整 JSON（至少处理最明确的 D 类句），再增量补全 |
@@ -100,5 +102,6 @@ python3 /skills/weekly-skill/scripts/dwkit.py compare <original.txt> /app/work/r
 |---|---|
 | `references/calibration-rules.md` | 证据账本、D1–D4 类型、数字与统计结论写法、必须保留的限定、不升级原则、自查清单 |
 | `references/cleanup-examples.md` | 自编示例：逐句判定表与修订前后对照，包括"保持原样"的情形 |
-| `scripts/dwkit.py` | 离线工具（仅标准库）：`inventory`、`segment`、`scan`、`compare`（数字/边界词/范围核对）、`log` |
+| `scripts/dwkit.py` | 离线工具（仅标准库）：`inventory`、`segment`、`scan`、`compare`（严格数字/证据强度/边界词/范围核对）、`log` |
+| `scripts/test_dwkit.py` | 12 项合成回归测试：数字/单位/比较符与重复次数、范围插入、跨语言和禁止读取执行器脚本 |
 | `README.md` | 安装、调用、限制、失败情形与复用方法 |

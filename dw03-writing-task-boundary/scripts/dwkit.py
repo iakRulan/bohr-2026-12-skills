@@ -6,8 +6,8 @@ Standard library only (Python >= 3.8). Nothing here calls the network or a model
 Every subcommand prints plain text (or JSON with --json) so an agent can read it.
 
 Subcommands
-  inventory [ROOT ...]          list input files, sha256, JSON keys, contract files
-  find FILE TERM                find JSON paths whose key/value contains TERM (e.g. P02)
+  inventory [ROOT ...]          list files/contracts; names-only never opens files
+  find FILE TERM                find complete JSON objects or text paragraphs (e.g. P02)
   text FILE [--key a.b.0]       print text from a file or from a JSON key path
   segment FILE [--key ...]      split text into P{n}S{m} sentence units
   scan FILE [--key ...]         flag *candidate* defensive expressions (not verdicts)
@@ -29,14 +29,22 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 
 # ----------------------------------------------------------------------------
 # text loading
 # ----------------------------------------------------------------------------
 
+def _is_runner_script(path):
+    """Runner-owned turn scripts must never be opened, hashed, or previewed."""
+    return bool(path != "-" and re.search(r"(^|/)requests?[^/]*\.json$", path.replace(os.sep, "/"), re.I))
+
+
 def _read(path):
     if path == "-":
         return sys.stdin.read()
+    if _is_runner_script(path):
+        raise ValueError("refusing to open runner turn script: %s" % path)
     with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
         return fh.read()
 
@@ -142,6 +150,17 @@ def split_paragraphs(text):
     return pars
 
 
+def raw_paragraphs(text):
+    """Paragraph contents without stripping internal or edge whitespace."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    pars = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if len(pars) == 1 and "\n" in pars[0]:
+        lines = [line for line in pars[0].split("\n") if line.strip()]
+        if len(lines) > 1:
+            pars = lines
+    return pars
+
+
 def units(text):
     """Return [(id, sentence)] with ids P1S1, P1S2, ..."""
     out = []
@@ -171,10 +190,10 @@ DEFENSIVE = {
         r"\bmay have been (influenced|affected|confounded)\b", r"\bcannot (be )?rule[d]? out\b", r"\bselection bias\b",
     ],
     "vague_hedge": [
-        r"一定程度上", r"某种程度上", r"或许", r"似乎", r"也许", r"可能在", r"尚(不能|无法|难以)(完全)?(确定|证实|说明)",
+        r"一定程度上", r"某种程度上", r"可能", r"或许", r"似乎", r"也许", r"尚(不能|无法|难以)(完全)?(确定|证实|说明)",
         r"有待(进一步)?(验证|研究|确认|证实|探讨)", r"仍需(进一步)?(验证|研究|确认)", r"进一步(的)?研究(仍)?(是)?(必要|需要)",
         r"初步(的|地)?", r"在一定条件下", r"未必", r"不一定",
-        r"\bto (some|a certain) (extent|degree)\b", r"\bsomewhat\b", r"\bperhaps\b", r"\bpossibly\b", r"\bappears? to\b",
+        r"\bmay\b", r"\bmight\b", r"\bcould\b", r"\bto (some|a certain) (extent|degree)\b", r"\bsomewhat\b", r"\bperhaps\b", r"\bpossibly\b", r"\bappears? to\b",
         r"\bseems? to\b", r"\bit is possible that\b", r"\bfurther (research|studies|work) (is|are) (needed|required|warranted)\b",
         r"\bpreliminary\b", r"\bnot necessarily\b",
     ],
@@ -203,28 +222,76 @@ PROTECTED = [
 ]
 
 NEGATION_MODAL_ZH = [r"不", r"未", r"没有", r"无", r"非", r"否", r"可能", r"或许", r"也许", r"似乎", r"尚"]
-NEGATION_MODAL_EN = [r"\bnot\b", r"\bno\b", r"\bnever\b", r"\bwithout\b", r"\bnor\b", r"n't\b", r"\bmay\b",
-                     r"\bmight\b", r"\bcould\b", r"\bpossibl\w*\b", r"\bperhaps\b", r"\bappear\w*\b", r"\bseem\w*\b",
-                     r"\byet\b", r"\bunclear\b", r"\buncertain\w*\b"]
+NEGATION_MODAL_EN = [r"\bnot\b", r"\bno\b", r"\bnever\b", r"\bwithout\b", r"\bnor\b", r"n't\b", r"\bcannot\b",
+                     r"\bcan not\b", r"\bunable\b", r"\bmay\b", r"\bmight\b", r"\bcould\b", r"\bpossibl\w*\b",
+                     r"\bperhaps\b", r"\bappear\w*\b", r"\bseem\w*\b", r"\byet\b", r"\bunclear\b", r"\buncertain\w*\b"]
+
+STRENGTH_MARKERS = [
+    r"导致", r"证明", r"证实", r"因果", r"\bcaus(?:e|es|ed|al)\w*\b", r"\bprov(?:e|es|ed|en)\b",
+    r"\bdemonstrat(?:e|es|ed)\b",
+]
 
 _FW = str.maketrans("０１２３４５６７８９．％，－＋\u2212", "0123456789.%,-+-")
-_NUM = re.compile(r"(?<![A-Za-z0-9.])[<>≤≥=±~～]?\s*(?:(?<![0-9])-)?\d+(?:[.,]\d+)*(?:\s*%|\s*‰)?")
+_NUM = re.compile(
+    r"(?<![A-Za-z0-9.])(?P<relation>[<>≤≥=±~～]?)(?P<gap>\s*)"
+    r"(?<![\d.])(?P<sign>[+-]?)(?P<value>\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    r"(?P<unit>\s*(?:%|‰|个百分点|percentage\s+points?))?", re.I)
+
+
+def _number_parts(tok):
+    m = re.fullmatch(r"(?P<prefix>(?:[<>≤≥=±~]|[+-])?)(?P<value>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?P<unit>%|‰|pp)?", tok, re.I)
+    if not m:
+        return tok, tok, ""
+    value = m.group("value").lower()
+    try:
+        value = format(float(value), ".15g")
+    except ValueError:
+        pass
+    return m.group("prefix"), value, m.group("unit") or ""
+
+
+def _loose_number(tok):
+    _prefix, value, _unit = _number_parts(tok)
+    return value
 
 
 def numbers(text):
+    """Return strict numeric tokens: relation/sign, value, and unit are meaningful.
+
+    Percent and percentage points are deliberately different ('%' vs 'pp'). The
+    tokens are diagnostics to review in sentence context, not automatic verdicts:
+    '下降 0.8%' and '-0.8%' need a direction-aware human check.
+    """
     t = text.translate(_FW)
-    # the confidence level of an interval ("95% CI", "95%置信区间") is a convention, not a result
-    t = re.sub(r"\b(?:90|95|99)\s*%\s*(?=CI\b|C\.I\.|confidence|置信)", " ", t, flags=re.I)
+    # Keep the comparator in compact statistical forms such as P<0.05 or n=40.
+    t = re.sub(r"(?<=[A-Za-z])\s*([<>≤≥=±~～])(?=\s*[+-]?\d)", r" \1", t)
     found = []
     for m in _NUM.finditer(t):
-        tok = re.sub(r"\s+", "", m.group(0))
-        # signs are dropped: direction is often written in words ("下降 0.8%" vs "-0.8%")
-        tok = tok.lstrip("<>≤≥=~～±+-")
-        tok = tok.replace(",", "") if re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?%?", tok) else tok
-        tok = tok.rstrip("%‰")  # "0.5%" and "0.5 个百分点" compare equal
-        if tok and tok not in ("-",):
-            found.append(tok)
+        value = m.group("value").replace(",", "")
+        unit_raw = re.sub(r"\s+", "", m.group("unit") or "").lower()
+        unit = {"%": "%", "‰": "‰", "个百分点": "pp", "percentagepoint": "pp", "percentagepoints": "pp"}.get(unit_raw, unit_raw)
+        relation = {"～": "~"}.get(m.group("relation"), m.group("relation"))
+        tok = "%s%s%s%s" % (relation, m.group("sign"), value, unit)
+        found.append(tok)
     return found
+
+
+def _counter_delta(before, after):
+    return sorted((Counter(before) - Counter(after)).elements())
+
+
+def _cross_language(before, after):
+    """True only for clearly opposite dominant scripts, not bilingual records."""
+    bc, ac = _counts(before), _counts(after)
+
+    def script(c):
+        if c["cjk_chars"] >= 2 * max(1, c["en_words"]):
+            return "zh"
+        if c["en_words"] >= 2 * max(1, c["cjk_chars"]):
+            return "en"
+        return "mixed"
+
+    return {script(bc), script(ac)} == {"zh", "en"}
 
 
 def _count(patterns, text, flags=re.I):
@@ -277,6 +344,8 @@ CONTRACT_NAMES = re.compile(
 
 
 def _sha(path):
+    if _is_runner_script(path):
+        raise ValueError("refusing to hash runner turn script: %s" % path)
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for b in iter(lambda: fh.read(65536), b""):
@@ -322,18 +391,23 @@ def cmd_inventory(a):
         if files and not a.roots:
             break  # first existing default root that has files
     report = {"files": [], "contract_files": []}
+    runner_present = any(_is_runner_script(p) for p, _size in files[: a.max])
     for p, size in files[: a.max]:
         entry = {"path": p, "bytes": size}
-        try:
-            entry["sha256_16"] = _sha(p)[:16]
-        except OSError:
-            pass
         low = p.lower()
-        if re.search(r"(^|/)requests?[^/]*\.json$", low):
-            entry["note"] = ("runner's turn script: not previewed. Do not open it; act only on the request "
+        is_runner = _is_runner_script(p)
+        if not a.names_only and not is_runner:
+            try:
+                entry["sha256_16"] = _sha(p)[:16]
+            except OSError:
+                pass
+        if is_runner:
+            entry["note"] = ("runner's turn script: not opened, hashed, or previewed. Act only on the request "
                              "shown in the current turn and the attachments given so far")
         elif a.names_only:
             pass
+        elif runner_present and not CONTRACT_NAMES.search(os.path.basename(p)):
+            entry["note"] = "content preview skipped in a routed case; read only attachments explicitly given in the conversation"
         elif low.endswith(".json") and size < 2_000_000:
             try:
                 entry["shape"] = _json_shape(json.loads(_read(p)))
@@ -345,6 +419,8 @@ def cmd_inventory(a):
         if CONTRACT_NAMES.search(os.path.basename(p)):
             report["contract_files"].append(p)
         report["files"].append(entry)
+    if a.names_only:
+        report["read_policy"] = "names and sizes only; no file contents were read or hashed"
     if a.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
         return
@@ -367,12 +443,18 @@ def cmd_inventory(a):
 
 
 def cmd_find(a):
-    data = json.loads(_read(a.file))
+    raw = _read(a.file)
     term = a.term.lower()
     hits = []
 
     def rec(o, path):
         if isinstance(o, dict):
+            # Prefer the complete object whose own identifier matches (rather than
+            # returning only paragraphs.1.id = P02).
+            for id_key in ("id", "label", "pid", "paragraph_id", "key"):
+                if id_key in o and str(o[id_key]).lower() == term:
+                    hits.append((".".join(path), o))
+                    break
             for k, v in o.items():
                 p = path + [str(k)]
                 if term in str(k).lower():
@@ -383,11 +465,41 @@ def cmd_find(a):
                 rec(v, path + [str(i)])
         elif isinstance(o, str) and term in o.lower():
             hits.append((".".join(path), o))
-    rec(data, [])
-    for p, v in hits[: a.max]:
+
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if data is not None:
+        rec(data, [])
+    else:
+        pars = split_paragraphs(raw)
+        pm = re.fullmatch(r"P0*(\d+)(?:S0*(\d+))?", a.term, re.I)
+        if pm:
+            pi = int(pm.group(1))
+            if 1 <= pi <= len(pars):
+                si = int(pm.group(2)) if pm.group(2) else None
+                if si is None:
+                    hits.append((a.term.upper(), pars[pi - 1]))
+                else:
+                    ss = split_sentences(pars[pi - 1])
+                    if 1 <= si <= len(ss):
+                        hits.append((a.term.upper(), ss[si - 1]))
+        if not hits:
+            for i, par in enumerate(pars, 1):
+                if term in par.lower():
+                    hits.append(("P%d" % i, par))
+    seen = set()
+    unique = []
+    for p, v in hits:
         s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-        print("%s = %s" % (p or "<root>", s[:300].replace("\n", " ")))
-    if not hits:
+        marker = (p, s)
+        if marker not in seen:
+            seen.add(marker)
+            unique.append((p, s))
+    for p, s in unique[: a.max]:
+        print("%s = %s" % (p or "<root>", s))
+    if not unique:
         print("no match for '%s'" % a.term)
 
 
@@ -426,10 +538,22 @@ def cmd_compare(a):
     report = {}
 
     on, rn = numbers(o_text), numbers(r_text)
-    lost = sorted(set(on) - set(rn))
-    added = sorted(set(rn) - set(on))
+    lost = _counter_delta(on, rn)
+    added = _counter_delta(rn, on)
     report["numbers_lost"] = lost
     report["numbers_added"] = added
+    report["numeric_token_note"] = ("strict tokens retain sign, comparison, % / ‰ / percentage points, and multiplicity; "
+                                    "review direction wording and equivalent unit conversions in context")
+    on_loose = [_loose_number(x) for x in on]
+    rn_loose = [_loose_number(x) for x in rn]
+    if Counter(on_loose) == Counter(rn_loose) and on_loose != rn_loose:
+        report["numeric_order_or_binding_changed"] = {
+            "orig": on, "rev": rn,
+            "note": "the same magnitudes occur in a different order; verify group, outcome, and interval bindings",
+        }
+    if (lost or added) and Counter(on_loose) == Counter(rn_loose):
+        report["numeric_form_review"] = ("magnitudes are unchanged but sign, relation, or unit tokens differ; "
+                                         "confirm whether this is an equivalent rewrite or a factual reversal")
 
     if a.evidence:
         ev = " ".join(evidence_text(p) for p in a.evidence)
@@ -437,8 +561,7 @@ def cmd_compare(a):
         report["numbers_added_not_in_evidence"] = sorted(x for x in added if x not in evn)
 
     prot = []
-    cross_lang = a.faithful and abs(_counts(o_text)["cjk_chars"] - _counts(r_text)["cjk_chars"]) > 0.5 * max(
-        1, _counts(o_text)["cjk_chars"], _counts(r_text)["cjk_chars"])
+    cross_lang = a.faithful and _cross_language(o_text, r_text)
     for p in ([] if cross_lang else PROTECTED):
         co, cr = len(re.findall(p, o_text, re.I)), len(re.findall(p, r_text, re.I))
         if cr < co:
@@ -446,6 +569,12 @@ def cmd_compare(a):
     report["boundary_markers_decreased"] = prot
     if cross_lang:
         report["boundary_markers_note"] = "skipped: source and target are in different languages"
+    strength_added = []
+    for p in STRENGTH_MARKERS:
+        co, cr = len(re.findall(p, o_text, re.I)), len(re.findall(p, r_text, re.I))
+        if cr > co:
+            strength_added.append({"marker": p, "orig": co, "rev": cr})
+    report["causal_or_strength_markers_added"] = strength_added
 
     if a.faithful:
         zh_o = _count(NEGATION_MODAL_ZH, o_text, 0)
@@ -478,26 +607,67 @@ def cmd_compare(a):
         for c in changes:
             for u in c["orig"]:
                 if only and not _in_ids(u["id"], only):
-                    viol.append({"id": u["id"], "why": "changed outside --only scope", "text": u["text"]})
+                    viol.append({"id": u["id"], "why": "source text changed outside --only scope", "text": u["text"]})
                 if locked and _in_ids(u["id"], locked):
-                    viol.append({"id": u["id"], "why": "changed inside --locked unit", "text": u["text"]})
-            if not c["orig"] and c["rev"] and only:
-                viol.append({"id": c["rev"][0]["id"], "why": "new text inserted (check it is inside scope)",
-                             "text": c["rev"][0]["text"]})
-        report["scope_violations"] = viol
+                    viol.append({"id": u["id"], "why": "source text changed inside --locked unit", "text": u["text"]})
+            for u in c["rev"]:
+                if only and not _in_ids(u["id"], only):
+                    viol.append({"id": u["id"], "why": "result text changed or inserted outside --only scope", "text": u["text"]})
+                if locked and _in_ids(u["id"], locked):
+                    viol.append({"id": u["id"], "why": "result text changed or inserted inside --locked unit", "text": u["text"]})
+        # Sentence alignment alone can miss whitespace-only edits and cannot make
+        # renumbered paragraphs safe. Compare whole locked paragraphs exactly.
+        opars, rpars = raw_paragraphs(o_text), raw_paragraphs(r_text)
+        whole_locked = sorted({p for p, s in locked if s is None})
+        if whole_locked:
+            if len(opars) != len(rpars):
+                report["scope_indeterminate"] = ("paragraph count changed; map every paragraph to its source before relying on "
+                                                 "--only/--locked diagnostics")
+            else:
+                exact_diffs = []
+                for pi in whole_locked:
+                    if pi < 1 or pi > len(opars):
+                        exact_diffs.append({"id": "P%d" % pi, "why": "locked paragraph does not exist in both texts"})
+                    elif opars[pi - 1] != rpars[pi - 1]:
+                        exact_diffs.append({"id": "P%d" % pi, "why": "locked paragraph is not character-identical",
+                                            "orig": opars[pi - 1], "rev": rpars[pi - 1]})
+                if exact_diffs:
+                    report["locked_text_differences"] = exact_diffs
+                    for d in exact_diffs:
+                        viol.append({"id": d["id"], "why": d["why"], "text": d.get("rev", "")})
+        # De-duplicate repeated alignment warnings while preserving order.
+        unique_viol = []
+        seen_viol = set()
+        for v in viol:
+            key = (v["id"], v["why"], v.get("text", ""))
+            if key not in seen_viol:
+                seen_viol.add(key)
+                unique_viol.append(v)
+        report["scope_violations"] = unique_viol
+        report["scope_check_note"] = ("diagnostics only: sentence renumbering, repeated text, and moves need manual source mapping; "
+                                      "an empty violation list does not prove scope compliance")
 
     report["defensive_candidates_left"] = scan_units(ru)
     report["counts"] = {"orig": _counts(o_text), "rev": _counts(r_text)}
+    report["manual_review_required"] = [
+        "Trace every changed F/B/N/L/R proposition to the source and research record; keyword counts do not verify meaning.",
+        "Check each number's group, outcome, direction, comparator, and interval; empty diagnostic lists are not a fidelity proof.",
+    ]
 
     if a.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
         return
-    print("numbers lost   :", lost or "none")
+    print("numbers lost   :", lost or "none", "(strict tokens; review equivalent directional wording)")
     print("numbers added  :", added or "none")
+    if "numeric_order_or_binding_changed" in report:
+        print("numeric order/binding changed:", json.dumps(report["numeric_order_or_binding_changed"], ensure_ascii=False))
+    if "numeric_form_review" in report:
+        print("numeric form review:", report["numeric_form_review"])
     if "numbers_added_not_in_evidence" in report:
         print("added & absent from evidence:", report["numbers_added_not_in_evidence"] or "none")
     print("boundary markers decreased:", [(x["marker"], x["orig"], x["rev"]) for x in prot] or
           report.get("boundary_markers_note", "none"))
+    print("causal/strength markers added:", [(x["marker"], x["orig"], x["rev"]) for x in strength_added] or "none")
     if a.faithful:
         print("faithful check :", json.dumps(report["faithful_check"], ensure_ascii=False))
     if "scope_violations" in report:
@@ -520,27 +690,58 @@ def cmd_compare(a):
 def cmd_verify(a):
     d_text = load_text(a.draft, a.key)
     ev_text = "\n".join(evidence_text(p) for p in a.evidence)
+    context_text = "\n".join(evidence_text(p) for p in (a.context or []))
     report = {}
-    dn, en = numbers(d_text), set(numbers(ev_text))
+    dn, en_list = numbers(d_text), numbers(ev_text)
+    en = set(en_list)
     report["numbers_not_in_evidence"] = sorted(set(x for x in dn if x not in en))
+    # Coverage prompts deliberately use multisets: a single 95% CI or repeated
+    # value must not hide another omitted result. They still require human review
+    # because a requested Discussion need not repeat every number in the record.
+    report["evidence_numbers_not_in_draft"] = _counter_delta(en_list, dn)
+    if context_text:
+        context_only = set(numbers(context_text)) - en
+        report["draft_numbers_from_context_but_not_record"] = sorted(set(dn) & context_only)
+        report["context_note"] = "outline/task context is not factual evidence; Q/U items and conflicting values must not enter the findings"
     missing = []
+    dc = _counts(d_text)
+    cross_lang = _cross_language(ev_text, d_text)
+    target_zh = dc["cjk_chars"] >= 2 * max(1, dc["en_words"])
+    target_en = dc["en_words"] >= 2 * max(1, dc["cjk_chars"])
+    neutral_patterns = {r"95%\s*CI", r"P\s*[<>=≤≥]"}
     for p in PROTECTED:
+        pattern_zh = bool(re.search(r"[一-鿿]", p))
+        if (target_en and pattern_zh) or (target_zh and not pattern_zh and p not in neutral_patterns):
+            continue  # never demand source-language word forms in a translated draft
         ce, cd = len(re.findall(p, ev_text, re.I)), len(re.findall(p, d_text, re.I))
         if ce and not cd:
             missing.append(p)
     report["boundary_markers_in_evidence_absent_from_draft"] = missing
+    if cross_lang:
+        report["boundary_markers_note"] = "cross-language record/draft: verify semantic boundary coverage from the ledger, not source-language word forms"
     report["defensive_candidates"] = scan_units(units(d_text))
-    report["counts"] = _counts(d_text)
+    report["manual_review_required"] = [
+        "Map every task-required F/B/N/L/R item to its own evidence location and draft sentence; a single keyword does not cover all such items.",
+        "For null findings, inspect estimate and confidence interval. Power alone does not exclude an effect or establish equivalence.",
+        "Check number sign, comparison, unit, group, outcome, and interval in context; derived values must be reproducible from the record.",
+    ]
+    report["counts"] = dc
     if a.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
         return
     print("numbers in draft but not in evidence:", report["numbers_not_in_evidence"] or "none",
-          "(check each: derived values must be computable from the record)")
-    print("boundary markers present in evidence but absent from draft:", missing or "none",
-          "(only a prompt: confirm each relevant design boundary / negative result / limitation is stated)")
+          "(strict tokens; derived values and equivalent direction wording need contextual review)")
+    print("evidence numbers not in draft:", report["evidence_numbers_not_in_draft"] or "none",
+          "(coverage prompt, not an automatic error: map each required result separately)")
+    if "draft_numbers_from_context_but_not_record" in report:
+        print("draft numbers from context but not record:", report["draft_numbers_from_context_but_not_record"] or "none")
+    print("boundary markers present in evidence but absent from draft:", missing or
+          report.get("boundary_markers_note", "none"), "(confirm each relevant item in the ledger)")
     print("defensive candidates in draft: %d" % len(report["defensive_candidates"]))
     for h in report["defensive_candidates"]:
         print("   ? %s [%s] '%s' %s" % (h["id"], h["category"], h["match"], h["sentence"][:160]))
+    for note in report["manual_review_required"]:
+        print("manual review:", note)
     print("counts:", json.dumps(report["counts"], ensure_ascii=False))
 
 
@@ -578,6 +779,9 @@ def cmd_log(a):
     if a.files:
         rec["files"] = {}
         for f in a.files:
+            if _is_runner_script(f):
+                rec["files"][f] = "skipped: runner turn script was not opened or hashed"
+                continue
             try:
                 rec["files"][f] = _sha(f)[:16]
             except OSError as e:
@@ -595,7 +799,7 @@ def main(argv=None):
     s.add_argument("roots", nargs="*")
     s.add_argument("--depth", type=int, default=4)
     s.add_argument("--max", type=int, default=200)
-    s.add_argument("--names-only", action="store_true", help="list files and hashes without previews")
+    s.add_argument("--names-only", action="store_true", help="list paths/sizes only: do not open, preview, or hash any file")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_inventory)
 
@@ -626,7 +830,8 @@ def main(argv=None):
 
     s = sub.add_parser("verify")
     s.add_argument("draft")
-    s.add_argument("--evidence", nargs="+", required=True, help="research record / outline / requirement files")
+    s.add_argument("--evidence", nargs="+", required=True, help="authoritative research record files only")
+    s.add_argument("--context", nargs="*", help="non-authoritative outline/task files; numbers here cannot support findings")
     s.add_argument("--key", default=None)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_verify)
