@@ -62,7 +62,7 @@ python3 /skills/weekly-skill/scripts/dwkit.py scan    <original.txt路径>   # �
 ```
 python3 /skills/weekly-skill/scripts/dwkit.py compare <original.txt> /app/work/revised.txt --evidence <evidence.md> [--only P2] [--locked P4]
 ```
-- 同时检查 `numbers lost/added/added_not_in_evidence`、`numeric_order_or_binding_changed`、`numeric_form_review` 与 `causal_or_strength_markers_added`。严格数字提示可能是等价写法（如"下降 0.8"与"−0.8"），须回看句内方向；符号、比较符、`%/‰/个百分点`、重复次数和组别归属不能靠全文关键词计数代替。
+- 同时检查 `numbers lost/added/added_not_in_evidence`、`numeric_order_or_binding_changed`、`numeric_form_review` 与 `causal_or_strength_markers_added`。严格数字提示覆盖符号、比较符、百分比/百分点和常见测量单位，但等价单位换算或方向改写（如"下降 0.8"与"−0.8"）须回看句内方向，重复次数和组别归属不能靠全文关键词计数代替。因果词是词面候选，"限制因果解释"中的"因果"不是过度主张。
 - `boundary markers decreased` 与 `defensive candidates left` 都只是提示；对每条 F/B/N/L/R 做"改稿句 → 原稿句 → 材料位置"的反向追溯，作者建议的主体、动作、对象和条件逐项一致。
 - 请求限定了范围时用 `--only/--locked`，`scope violations` 必须为 0，并处理任何 `scope_indeterminate`；纯插入也检查改稿位置，重复句、跨段移动和重编号须人工映射，不能把空列表当作范围正确证明。
 - 执行输出中的 `manual_review_required`；无数字或边界词告警不等于事实、因果、引文或锁定文本核对通过。
@@ -75,13 +75,13 @@ python3 /skills/weekly-skill/scripts/dwkit.py compare <original.txt> /app/work/r
 {"case_id": "<case.json 中的 case_id>",
  "result": {"text": "<完整修订正文，全部段落，不是片段或 diff>"},
  "evidence": [{"material_id": "<记录中的编号或 evidence.md#小节>", "supports": "<修订稿中依赖该材料的主张或保留的限定>"}],
- "changes": [{"location": "P2S2", "before": "<原句>", "after": "<改后句；删除则为空字符串>", "reason": "<D1/D2/D3/D4/M 及依据，例如：D1，记录未报告饮食因素>"}],
+ "changes": [{"location": "P2S2", "before": "<原句>", "after": "<最终完整替换文字；删除则为空字符串>", "reason": "<D1/D2/D3/D4/M 及依据，或 P-句法修复/P-术语统一及具体语言问题>"}],
  "status": {"code": "success", "reason": ""},
  "uncertainties": []}
 ```
 
 - `evidence`：覆盖修订稿中的核心发现、关键比较和保留下来的必要限定。`material_id` 必须来自实际材料的条目编号或确有内容的 `evidence.md#小节名`，不得临时编造；`supports` 写出可定位的改稿 P/S 及所支持的原句/限定。
-- `changes`：记录主要改动；`location` 始终指**原稿**句号，`before` 是精确原句，`after` 是最终正文中的完整改后句（删除则为空字符串），`reason` 写明 D 类型以及删除和保留各自的材料依据；不能用改动清单代替完整稿。原稿无需修改时 `changes` 为空，`result.text` 给原稿全文。
+- `changes`：记录主要改动；`location` 始终指**原稿**句号，`before` 是精确原句，`after` 是最终正文中的完整替换文字（可为一个或多个完整句；删除则为空字符串）。D 类清理在 `reason` 写明类型以及删除和保留各自的材料依据；非 D/M 的语言改动写 `P-句法修复`、`P-术语统一`等和具体问题。不能用改动清单代替完整稿。原稿无需修改时 `changes` 为空，`result.text` 给原稿全文。
 - `status.code` 取 `success / partial / unable_to_determine / refused / failed`。材料齐全且完成请求才用 `success`，此时 `reason` 为空；具体缺口妨碍完整交付或只能部分满足科学保护要求时用 `partial` 并说明范围；无法形成可辩护正文用 `unable_to_determine`，不伪造完整稿。
 - `uncertainties`：只写实际影响交付的**材料缺口**（文件、位置及影响），没有就是空列表。用户请求冲突或单纯措辞理解不确定不冒充材料缺口。
 - 不伪造文件、引用或执行状态。
@@ -92,7 +92,9 @@ python3 /skills/weekly-skill/scripts/dwkit.py compare <original.txt> /app/work/r
 |---|---|
 | 某句疑虑是否有据无法从记录判定 | 保留原句；若确有具体材料缺口，`partial` 并写入 `uncertainties`，否则在主要判断中说明，不伪造材料缺口 |
 | 请求与必要科学信息冲突（如要求删掉阴性结果） | 不删除必要信息；只能部分满足请求时 `status.code=partial`，在 `status.reason` 说明，不塞入材料缺口列表 |
-| 附件缺失、读不到 | 只处理能核对的部分，`status.code` 为 partial 并说明缺失项；不编造 |
+| `original.txt` 或任务请求缺失、不可读 | 无法形成原稿保真的修订正文：`status.code=unable_to_determine`，`status.reason` 写缺失项；`uncertainties` 写该文件/字段及影响；`result.text` 为空字符串，`changes` 为空，不伪造完整稿。工具自身执行失败用 `failed` |
+| `evidence.md` 等记录缺失、不可读，但原稿可读 | 无法判断有据/无据：疑虑、限定、数字一律保留，只做不依赖记录的 P 类语言修复（没有就给原稿全文、`changes` 为空）；`status.code=partial`，`status.reason` 与 `uncertainties` 写缺失项及"未做证据清理"的影响；`evidence` 为空，不引用不存在的材料。原稿也无法读出时按上一行处理 |
+| 两种缺失的共同点 | JSON 仍含契约全部字段；缺失文件同时写入 `status.reason` 与 `uncertainties`；非 success 的 `status.reason` 不为空 |
 | 请求实为翻译/摘录/仅判断 | 按该任务原意完成，不套清稿规则 |
 | 预算紧张（每次运行约 64 次请求、900 秒） | 先写出完整 JSON（至少处理最明确的 D 类句），再增量补全 |
 

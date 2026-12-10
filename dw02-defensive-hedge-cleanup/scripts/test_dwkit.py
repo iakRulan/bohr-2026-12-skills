@@ -50,6 +50,23 @@ class DwkitRegressionTests(unittest.TestCase):
             report = self.run_json(dw.cmd_compare, ["compare", orig, rev])
             self.assertIn("0.5pp", report["numbers_lost"])
             self.assertIn("0.5%", report["numbers_added"])
+            percent = self.write(d, "percent.txt", "The reduction was 0.8 percent (95% CI 0.5 to 1.1 percent).")
+            shared = self.write(d, "shared.txt", "The reduction was 0.8% (95% CI 0.5–1.1%).")
+            report = self.run_json(dw.cmd_compare, ["compare", percent, shared])
+            self.assertEqual([], report["numbers_lost"])
+            self.assertEqual([], report["numbers_added"])
+            explicit = self.write(d, "explicit.txt", "The reduction was 0.8% (95% CI 0.5%–1.1%).")
+            pp = self.write(d, "pp.txt", "The reduction was 0.8% (95% CI 0.5–1.1 percentage points).")
+            report = self.run_json(dw.cmd_compare, ["compare", explicit, pp])
+            self.assertIn("0.5%", report["numbers_lost"])
+            self.assertIn("0.5pp", report["numbers_added"])
+            units = self.write(d, "units.txt", "验证限于 5 L，温度为 180 °C。")
+            bad_units = self.write(d, "bad_units.txt", "Validation was limited to 5 mL at 180 L.")
+            report = self.run_json(dw.cmd_compare, ["compare", units, bad_units, "--faithful"])
+            self.assertIn("5l", report["numbers_lost"])
+            self.assertIn("5ml", report["numbers_added"])
+            self.assertIn("180°c", report["numbers_lost"])
+            self.assertIn("180l", report["numbers_added"])
 
     def test_numeric_binding_and_strength_prompt(self):
         with tempfile.TemporaryDirectory() as d:
@@ -58,6 +75,10 @@ class DwkitRegressionTests(unittest.TestCase):
             report = self.run_json(dw.cmd_compare, ["compare", orig, rev])
             self.assertIn("numeric_order_or_binding_changed", report)
             self.assertTrue(report["causal_or_strength_markers_added"])
+            direct_causal = self.write(d, "causal.txt", "非随机研究中，A组为12%，B组为18%，A造成了结局。")
+            report = self.run_json(dw.cmd_compare, ["compare", orig, direct_causal])
+            self.assertTrue(any(x["marker"] == "造成" for x in report["causal_or_strength_markers_added"]))
+            self.assertIn("lexical candidates only", report["causal_or_strength_marker_note"])
 
     def test_locked_insert_and_allowed_insert(self):
         with tempfile.TemporaryDirectory() as d:
@@ -68,12 +89,27 @@ class DwkitRegressionTests(unittest.TestCase):
             allowed = self.write(d, "allowed.txt", "新增一句。可编辑句。\n\n共同作者意见：‘也许如此。’")
             report = self.run_json(dw.cmd_compare, ["compare", orig, allowed, "--only", "P1"])
             self.assertEqual([], report["scope_violations"])
+            source = self.write(d, "source.txt", "允许段。\n\n后续段。")
+            renumbered = self.write(d, "renumbered.txt", "新增段。\n\n允许段。\n\n后续段。")
+            report = self.run_json(dw.cmd_compare, ["compare", source, renumbered, "--only", "P1"])
+            self.assertIn("scope_indeterminate", report)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(dw.main(["compare", source, renumbered, "--only", "P1"]), 0)
+            self.assertIn("scope indeterminate:", buf.getvalue())
+            self.assertIn("manual review:", buf.getvalue())
 
     def test_locked_whitespace_is_not_silent(self):
         with tempfile.TemporaryDirectory() as d:
             orig = self.write(d, "o.txt", "甲。  乙。")
             rev = self.write(d, "r.txt", "甲。乙。")
             report = self.run_json(dw.cmd_compare, ["compare", orig, rev, "--locked", "P1"])
+            self.assertTrue(report["scope_violations"])
+            sentence_source = self.write(d, "sentence_source.txt", "首句。 第二句。  第三句。")
+            sentence_revision = self.write(d, "sentence_revision.txt", "新首句。第二句。 第三句。")
+            report = self.run_json(dw.cmd_compare, ["compare", sentence_source, sentence_revision,
+                                                    "--only", "P1S1", "--locked", "P1S2,P1S3"])
+            self.assertTrue(report["locked_text_differences"])
             self.assertTrue(report["scope_violations"])
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO probe requires POSIX")
@@ -125,6 +161,21 @@ class DwkitRegressionTests(unittest.TestCase):
             report = self.run_json(dw.cmd_verify, ["verify", draft, "--evidence", ev_json, ev])
             self.assertNotIn("-0.8%", report["evidence_numbers_not_in_draft"])
             self.assertEqual(report["evidence_numbers_not_in_draft"].count("0.4%"), 2)  # within-file repeats still count
+            alias_json = self.write(d, "alias.json", '{"diff_pct_points": 0.4, "p": 0.58}')
+            alias_md = self.write(d, "alias.md", "差值0.4个百分点，P=0.58。")
+            alias_draft = self.write(d, "alias_draft.md", "差值0.4个百分点，P=0.58。")
+            report = self.run_json(dw.cmd_verify, ["verify", alias_draft, "--evidence", alias_json, alias_md])
+            self.assertEqual([], report["numbers_not_in_evidence"])
+            self.assertEqual([], report["evidence_numbers_not_in_draft"])
+            unit_evidence = self.write(d, "unit_evidence.md", "The validated reactor volume was 15 L. The observed difference was 0.4 percentage points.")
+            unit_outline = self.write(d, "unit_outline.md", "Q unverified: was the untested dose 15 g/L?")
+            unit_draft = self.write(d, "unit_draft.md", "The difference was 0.4 percentage points. The dose was 15 g/L.")
+            report = self.run_json(dw.cmd_verify, ["verify", unit_draft, "--evidence", unit_evidence, "--context", unit_outline])
+            self.assertIn("15g/l", report["numbers_not_in_evidence"])
+            self.assertIn("15g/l", report["draft_numbers_from_context_but_not_record"])
+            valid_draft = self.write(d, "valid_draft.md", "The validated reactor volume was 15 L.")
+            report = self.run_json(dw.cmd_verify, ["verify", valid_draft, "--evidence", unit_evidence])
+            self.assertEqual([], report["numbers_not_in_evidence"])
 
     def test_cross_language_and_common_hedges(self):
         with tempfile.TemporaryDirectory() as d:

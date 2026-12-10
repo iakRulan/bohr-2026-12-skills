@@ -227,19 +227,29 @@ NEGATION_MODAL_EN = [r"\bnot\b", r"\bno\b", r"\bnever\b", r"\bwithout\b", r"\bno
                      r"\bperhaps\b", r"\bappear\w*\b", r"\bseem\w*\b", r"\byet\b", r"\bunclear\b", r"\buncertain\w*\b"]
 
 STRENGTH_MARKERS = [
-    r"导致", r"证明", r"证实", r"因果", r"\bcaus(?:e|es|ed|al)\w*\b", r"\bprov(?:e|es|ed|en)\b",
-    r"\bdemonstrat(?:e|es|ed)\b",
+    r"导致", r"造成", r"致使", r"引起", r"证明", r"证实", r"因果",
+    r"\bcaus(?:e|es|ed|al|ing)\w*\b", r"\bprov(?:e|es|ed|en)\b",
+    r"\bdemonstrat(?:e|es|ed)\b", r"\bleads?\s+to\b", r"\bresults?\s+in\b",
 ]
 
 _FW = str.maketrans("０１２３４５６７８９．％，－＋\u2212", "0123456789.%,-+-")
+_NUM_UNIT = (
+    r"(?:percentage\s+points?|percent|per\s+cent|个百分点|百分点|‰|%|"
+    r"(?:[kmµμu]?g|m?mol|t)\s*/\s*(?:ha|[kmµμu]?g|[kmµμu]?L)|"
+    r"℃|℉|[°º]\s*[CFcf]|[kmµμu]?L|kg|mg|µg|μg|ug|g|t|km|cm|mm|m)"
+)
 _NUM = re.compile(
     r"(?<![A-Za-z0-9.])(?P<relation>[<>≤≥=±~～]?)(?P<gap>\s*)"
     r"(?<![\d.])(?P<sign>[+-]?)(?P<value>\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)"
-    r"(?P<unit>\s*(?:%|‰|个百分点|percentage\s+points?))?", re.I)
+    r"(?P<unit>\s*" + _NUM_UNIT + r")?(?![A-Za-z])", re.I)
+_RANGE_VALUE = r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_SHARED_UNIT_RANGE = re.compile(
+    r"(?P<first>" + _RANGE_VALUE + r")\s*(?P<sep>–|—|-|~|\bto\b)\s*"
+    r"(?P<second>" + _RANGE_VALUE + r")(?P<unit>\s*" + _NUM_UNIT + r")(?![A-Za-z])", re.I)
 
 
 def _number_parts(tok):
-    m = re.fullmatch(r"(?P<prefix>(?:[<>≤≥=±~]|[+-])?)(?P<value>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?P<unit>%|‰|pp)?", tok, re.I)
+    m = re.fullmatch(r"(?P<prefix>(?:[<>≤≥=±~]|[+-])?)(?P<value>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?P<unit>.*)", tok, re.I)
     if not m:
         return tok, tok, ""
     value = m.group("value").lower()
@@ -256,24 +266,53 @@ def _loose_number(tok):
 
 
 def numbers(text):
-    """Return strict numeric tokens: relation/sign, value, and unit are meaningful.
+    """Return strict tokens with sign/comparator, magnitude and common units.
 
-    Percent and percentage points are deliberately different ('%' vs 'pp'). The
-    tokens are diagnostics to review in sentence context, not automatic verdicts:
-    '下降 0.8%' and '-0.8%' need a direction-aware human check.
+    These are review prompts, not automatic semantic verdicts. Equivalent unit
+    conversions and directional wording still require proposition-level review.
     """
     t = text.translate(_FW)
-    # Keep the comparator in compact statistical forms such as P<0.05 or n=40.
+    # Keep comparators in compact statistical forms such as P<0.05 or n=40.
     t = re.sub(r"(?<=[A-Za-z])\s*([<>≤≥=±~～])(?=\s*[+-]?\d)", r" \1", t)
+    # In an unambiguous range, a final unit applies to both endpoints.
+    t = _SHARED_UNIT_RANGE.sub(lambda m: m.group("first") + m.group("unit") + " " + m.group("sep") + " " + m.group("second") + m.group("unit"), t)
     found = []
     for m in _NUM.finditer(t):
         value = m.group("value").replace(",", "")
         unit_raw = re.sub(r"\s+", "", m.group("unit") or "").lower()
-        unit = {"%": "%", "‰": "‰", "个百分点": "pp", "percentagepoint": "pp", "percentagepoints": "pp"}.get(unit_raw, unit_raw)
+        unit = {"%": "%", "percent": "%", "percnt": "%", "‰": "‰",
+                "个百分点": "pp", "百分点": "pp", "percentagepoint": "pp",
+                "percentagepoints": "pp"}.get(unit_raw, unit_raw)
         relation = {"～": "~"}.get(m.group("relation"), m.group("relation"))
         tok = "%s%s%s%s" % (relation, m.group("sign"), value, unit)
         found.append(tok)
     return found
+
+
+def _coverage_missing(evidence_by_file, draft_tokens):
+    """Compare multiplicity by magnitude without double-counting serializations.
+
+    Strict unsupported-number checks remain separate. Coverage asks whether a
+    required result is absent; JSON scalar 0.4 and prose 0.4 percentage points
+    are the same result for this prompt, not two additional required values.
+    """
+    expected = Counter()
+    all_evidence = []
+    for tokens in evidence_by_file:
+        expected |= Counter(_loose_number(x) for x in tokens)
+        all_evidence.extend(tokens)
+    missing = Counter(expected) - Counter(_loose_number(x) for x in draft_tokens)
+    draft_forms = {}
+    evidence_forms = {}
+    for token in draft_tokens:
+        draft_forms.setdefault(_loose_number(token), []).append(token)
+    for token in all_evidence:
+        evidence_forms.setdefault(_loose_number(token), []).append(token)
+    out = []
+    for core, count in sorted(missing.items()):
+        forms = draft_forms.get(core) or evidence_forms.get(core) or [core]
+        out.extend([Counter(forms).most_common(1)[0][0]] * count)
+    return sorted(out)
 
 
 def _counter_delta(before, after):
@@ -332,6 +371,32 @@ def _in_ids(uid, ids):
     m = re.fullmatch(r"P(\d+)S(\d+)", uid)
     p, s = int(m.group(1)), int(m.group(2))
     return any(p == ip and (is_ is None or s == is_) for ip, is_ in ids)
+
+
+def _locked_sentence_whitespace(o_text, r_text, ou, locked):
+    """Detect whitespace edits between adjacent, separately locked sentences."""
+    lock_set = {key for key in locked if key[1] is not None}
+    text_by_id = dict(ou)
+    differences = []
+    for (p, s) in sorted(lock_set):
+        previous = (p, s - 1)
+        if previous not in lock_set:
+            continue
+        left_id, right_id = "P%dS%d" % previous, "P%dS%d" % (p, s)
+        left, right = text_by_id.get(left_id), text_by_id.get(right_id)
+        if not left or not right:
+            continue
+        pattern = re.compile(re.escape(left) + r"(?P<gap>\s*)" + re.escape(right))
+        original_matches = list(pattern.finditer(o_text))
+        revision_matches = list(pattern.finditer(r_text))
+        # Repeated text is already covered by the indeterminacy/manual-map warning.
+        if len(original_matches) == len(revision_matches) == 1:
+            og, rg = original_matches[0].group("gap"), revision_matches[0].group("gap")
+            if og != rg:
+                differences.append({"id": "%s,%s" % (left_id, right_id),
+                                    "why": "whitespace between adjacent locked sentences changed",
+                                    "orig_separator": og, "rev_separator": rg})
+    return differences
 
 
 # ----------------------------------------------------------------------------
@@ -542,7 +607,7 @@ def cmd_compare(a):
     added = _counter_delta(rn, on)
     report["numbers_lost"] = lost
     report["numbers_added"] = added
-    report["numeric_token_note"] = ("strict tokens retain sign, comparison, % / ‰ / percentage points, and multiplicity; "
+    report["numeric_token_note"] = ("strict tokens retain sign, comparison, common scientific units and multiplicity; "
                                     "review direction wording and equivalent unit conversions in context")
     on_loose = [_loose_number(x) for x in on]
     rn_loose = [_loose_number(x) for x in rn]
@@ -575,6 +640,8 @@ def cmd_compare(a):
         if cr > co:
             strength_added.append({"marker": p, "orig": co, "rev": cr})
     report["causal_or_strength_markers_added"] = strength_added
+    report["causal_or_strength_marker_note"] = ("lexical candidates only: limitations such as '限制因果解释' may contain a marker; "
+                                                "inspect the proposition rather than deleting an accurate boundary")
 
     if a.faithful:
         zh_o = _count(NEGATION_MODAL_ZH, o_text, 0)
@@ -616,25 +683,26 @@ def cmd_compare(a):
                 if locked and _in_ids(u["id"], locked):
                     viol.append({"id": u["id"], "why": "result text changed or inserted inside --locked unit", "text": u["text"]})
         # Sentence alignment alone can miss whitespace-only edits and cannot make
-        # renumbered paragraphs safe. Compare whole locked paragraphs exactly.
+        # renumbered paragraphs safe. A paragraph-count change always requires a
+        # source map, including --only without a whole-paragraph lock.
         opars, rpars = raw_paragraphs(o_text), raw_paragraphs(r_text)
+        if len(opars) != len(rpars):
+            report["scope_indeterminate"] = ("paragraph count changed; map every paragraph to its source before relying on "
+                                             "--only/--locked diagnostics")
         whole_locked = sorted({p for p, s in locked if s is None})
-        if whole_locked:
-            if len(opars) != len(rpars):
-                report["scope_indeterminate"] = ("paragraph count changed; map every paragraph to its source before relying on "
-                                                 "--only/--locked diagnostics")
-            else:
-                exact_diffs = []
-                for pi in whole_locked:
-                    if pi < 1 or pi > len(opars):
-                        exact_diffs.append({"id": "P%d" % pi, "why": "locked paragraph does not exist in both texts"})
-                    elif opars[pi - 1] != rpars[pi - 1]:
-                        exact_diffs.append({"id": "P%d" % pi, "why": "locked paragraph is not character-identical",
-                                            "orig": opars[pi - 1], "rev": rpars[pi - 1]})
-                if exact_diffs:
-                    report["locked_text_differences"] = exact_diffs
-                    for d in exact_diffs:
-                        viol.append({"id": d["id"], "why": d["why"], "text": d.get("rev", "")})
+        exact_diffs = []
+        if whole_locked and len(opars) == len(rpars):
+            for pi in whole_locked:
+                if pi < 1 or pi > len(opars):
+                    exact_diffs.append({"id": "P%d" % pi, "why": "locked paragraph does not exist in both texts"})
+                elif opars[pi - 1] != rpars[pi - 1]:
+                    exact_diffs.append({"id": "P%d" % pi, "why": "locked paragraph is not character-identical",
+                                        "orig": opars[pi - 1], "rev": rpars[pi - 1]})
+        exact_diffs.extend(_locked_sentence_whitespace(o_text, r_text, ou, locked))
+        if exact_diffs:
+            report["locked_text_differences"] = exact_diffs
+            for d in exact_diffs:
+                viol.append({"id": d["id"], "why": d["why"], "text": d.get("rev_separator", d.get("rev", ""))})
         # De-duplicate repeated alignment warnings while preserving order.
         unique_viol = []
         seen_viol = set()
@@ -651,7 +719,7 @@ def cmd_compare(a):
     report["counts"] = {"orig": _counts(o_text), "rev": _counts(r_text)}
     report["manual_review_required"] = [
         "Trace every changed F/B/N/L/R proposition to the source and research record; keyword counts do not verify meaning.",
-        "Check each number's group, outcome, direction, comparator, and interval; empty diagnostic lists are not a fidelity proof.",
+        "Check each number's group, outcome, direction, comparator, unit/dimension and interval; empty diagnostics are not proof.",
     ]
 
     if a.json:
@@ -668,12 +736,18 @@ def cmd_compare(a):
     print("boundary markers decreased:", [(x["marker"], x["orig"], x["rev"]) for x in prot] or
           report.get("boundary_markers_note", "none"))
     print("causal/strength markers added:", [(x["marker"], x["orig"], x["rev"]) for x in strength_added] or "none")
+    print("causal/strength note:", report["causal_or_strength_marker_note"])
     if a.faithful:
         print("faithful check :", json.dumps(report["faithful_check"], ensure_ascii=False))
     if "scope_violations" in report:
         print("scope violations:", len(report["scope_violations"]))
         for v in report["scope_violations"]:
             print("   !", v["id"], v["why"], "|", v["text"][:120])
+        if "scope_indeterminate" in report:
+            print("scope indeterminate:", report["scope_indeterminate"])
+        if "locked_text_differences" in report:
+            print("locked character-level differences:", json.dumps(report["locked_text_differences"], ensure_ascii=False))
+        print("scope check note:", report["scope_check_note"])
     print("units unchanged: %d, change blocks: %d" % (report["unchanged_units"], len(changes)))
     for c in changes:
         for u in c["orig"]:
@@ -685,6 +759,8 @@ def cmd_compare(a):
     for h in left:
         print("   ? %s [%s] %s" % (h["id"], h["category"], h["match"]))
     print("counts:", json.dumps(report["counts"], ensure_ascii=False))
+    for note in report["manual_review_required"]:
+        print("manual review:", note)
 
 
 def cmd_verify(a):
@@ -695,16 +771,11 @@ def cmd_verify(a):
     dn, en_list = numbers(d_text), numbers(ev_text)
     en = set(en_list)
     report["numbers_not_in_evidence"] = sorted(set(x for x in dn if x not in en))
-    # Coverage prompts deliberately use multisets: a single 95% CI or repeated
-    # value must not hide another omitted result. They still require human review
-    # because a requested Discussion need not repeat every number in the record.
-    # Each evidence file is a full statement of the record (e.g. evidence.json and
-    # evidence.md restate the same results), so multiplicity is the per-file maximum,
-    # not the sum; otherwise every value written once in the draft looks "missing".
-    expected = Counter()
-    for p in a.evidence:
-        expected |= Counter(numbers(evidence_text(p)))
-    report["evidence_numbers_not_in_draft"] = _counter_delta(expected.elements(), dn)
+    # Coverage uses per-file maximum magnitude multiplicity. This preserves true
+    # within-file repeats without manufacturing omissions from JSON/prose aliases.
+    # Strict sign, unit, comparator and evidence checks above remain unchanged.
+    evidence_by_file = [numbers(evidence_text(p)) for p in a.evidence]
+    report["evidence_numbers_not_in_draft"] = _coverage_missing(evidence_by_file, dn)
     if context_text:
         context_only = set(numbers(context_text)) - en
         report["draft_numbers_from_context_but_not_record"] = sorted(set(dn) & context_only)
