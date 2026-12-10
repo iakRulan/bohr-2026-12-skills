@@ -698,7 +698,13 @@ def cmd_verify(a):
     # Coverage prompts deliberately use multisets: a single 95% CI or repeated
     # value must not hide another omitted result. They still require human review
     # because a requested Discussion need not repeat every number in the record.
-    report["evidence_numbers_not_in_draft"] = _counter_delta(en_list, dn)
+    # Each evidence file is a full statement of the record (e.g. evidence.json and
+    # evidence.md restate the same results), so multiplicity is the per-file maximum,
+    # not the sum; otherwise every value written once in the draft looks "missing".
+    expected = Counter()
+    for p in a.evidence:
+        expected |= Counter(numbers(evidence_text(p)))
+    report["evidence_numbers_not_in_draft"] = _counter_delta(expected.elements(), dn)
     if context_text:
         context_only = set(numbers(context_text)) - en
         report["draft_numbers_from_context_but_not_record"] = sorted(set(dn) & context_only)

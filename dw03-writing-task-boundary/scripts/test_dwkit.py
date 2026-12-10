@@ -119,6 +119,12 @@ class DwkitRegressionTests(unittest.TestCase):
             self.assertIn("9.9%", report["draft_numbers_from_context_but_not_record"])
             self.assertIn("0.4%", report["evidence_numbers_not_in_draft"])
             self.assertIn("80%", report["evidence_numbers_not_in_draft"])
+            # The same record restated in evidence.json + evidence.md must not double the
+            # expected count: a value written once in the draft is covered.
+            ev_json = self.write(d, "evidence.json", json.dumps({"A": "-0.8%", "B": "0.4%", "C": "0.4%"}))
+            report = self.run_json(dw.cmd_verify, ["verify", draft, "--evidence", ev_json, ev])
+            self.assertNotIn("-0.8%", report["evidence_numbers_not_in_draft"])
+            self.assertEqual(report["evidence_numbers_not_in_draft"].count("0.4%"), 2)  # within-file repeats still count
 
     def test_cross_language_and_common_hedges(self):
         with tempfile.TemporaryDirectory() as d:
